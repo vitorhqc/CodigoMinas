@@ -13,6 +13,12 @@ import {
 import Spinner from './components/spinner';
 import ConfirmationModal from './components/ConfirmationModal';
 import Instrucoes from './components/Instrucoes';
+import { JetBrains_Mono } from "next/font/google";
+
+const jetBrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["600", "700"],
+});
 
 export default function Home() {
   const [sigla, setSigla] = useState('');
@@ -199,34 +205,67 @@ export default function Home() {
               )}
             </button>
 
-            {/* Código retornado pela API */}
-            {codigook && (
-              <div className="mt-7 w-full max-w-[520px] rounded-2xl border border-green-200 bg-white/95 p-5 shadow-md">
-                <p className="mb-3 text-center text-sm font-semibold text-gray-600 sm:text-base">
-                  Código de atualização
-                </p>
+           
+{/* Código retornado pela API */}
+{codigook && (
+  <div className="mt-7 w-full max-w-[520px] rounded-2xl border border-green-200 bg-white/95 p-5 shadow-md">
+    <p className="mb-3 text-center text-sm font-semibold text-gray-600 sm:text-base">
+      Código de atualização
+    </p>
 
-                <div className="flex gap-3">
-                  <input
-                    aria-label="Código de atualização gerado"
-                    value={codigo}
-                    readOnly
-                    className="min-w-0 flex-1 rounded-xl border border-gray-300 bg-gray-50 px-3 py-3 text-center text-lg font-bold text-gray-800 outline-none sm:text-2xl"
-                    onFocus={(e) => e.currentTarget.select()}
-                  />
+    <div className="flex gap-3">
+      <div
+        role="textbox"
+        aria-label={`Código de atualização: ${codigo}`}
+        aria-readonly="true"
+        tabIndex={0}
+        onFocus={(e) => {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(e.currentTarget);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }}
+        className={`${jetBrainsMono.className} flex min-w-0 flex-1 cursor-text items-center justify-center overflow-hidden rounded-xl border border-gray-300 bg-gray-50 px-2 py-3 text-lg font-bold tracking-wide outline-none sm:text-2xl`}
+      >
+        {codigo == 'Cliente não permitido!' ?  <span
+            className={"text-red-400"}>
+              {codigo}          
+            </span> 
+          
+          :
+        
+        codigo.split("").map((caractere, index) => (
+          <span
+            key={index}
+            className={
+              /[A-Za-z]/.test(caractere)
+                ? "text-blue-600"
+                : "text-gray-800"
+            }
+          >
+            {caractere}
+          </span>
+        ))}
+      </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(codigo);
-                    }}
-                    className="rounded-xl bg-gray-800 px-4 py-3 font-semibold text-white transition hover:bg-gray-700"
-                  >
-                    Copiar
-                  </button>
-                </div>
-              </div>
-            )}
+      <button
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(codigo);
+          } catch (error) {
+            console.error("Erro ao copiar o código:", error);
+          }
+        }}
+        className="shrink-0 rounded-xl bg-gray-800 px-4 py-3 font-semibold text-white transition hover:bg-gray-700"
+      >
+        Copiar
+      </button>
+    </div>
+  </div>
+)}
+
 
             {/* Link de instruções */}
             <button
