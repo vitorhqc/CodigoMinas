@@ -14,6 +14,7 @@ import Spinner from './components/spinner';
 import ConfirmationModal from './components/ConfirmationModal';
 import Instrucoes from './components/Instrucoes';
 import { JetBrains_Mono } from "next/font/google";
+import type { RespostaCodigo } from './api/codigo/route';
 
 const jetBrainsMono = JetBrains_Mono({
   subsets: ["latin"],
@@ -27,6 +28,7 @@ export default function Home() {
   const [codigook, setCodigook] = useState(false);
   const [isloading, setIsloading] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalMessage, setModalMessage] = useState('');
   const [instrucoesOpen, setInstrucoesopen] = useState(true);
 
   function handleConfirm() {
@@ -43,8 +45,13 @@ export default function Home() {
   ) {
     if (isloading) return;
 
-    if (!sigla.trim() || !CPFCNPJ.trim()) {
+    function mostrarErro(mensagem: string) {
+      setModalMessage(mensagem);
       setIsModalOpen(true);
+    }
+
+    if (!sigla.trim() || !CPFCNPJ.trim()) {
+      mostrarErro('Informe a sigla e o CPF/CNPJ.');
       return;
     }
 
@@ -58,20 +65,44 @@ export default function Home() {
         { method: 'GET' },
       );
 
-      if (!res.ok) {
-        setIsModalOpen(true);
+      let data: RespostaCodigo | null = null;
+      try {
+        data = await res.json();
+      } catch {
+        // Resposta não é JSON (ex.: página de erro do servidor/proxy)
+        console.error(`Resposta inválida da API (HTTP ${res.status} ${res.statusText})`);
+        mostrarErro(`Erro no servidor (HTTP ${res.status}). Tente novamente em instantes.`);
         return;
       }
 
-      const data = await res.json();
+      if (!data || !data.ok) {
+        console.error(
+          `Erro da API (HTTP ${res.status}):`,
+          data?.ok === false ? `${data.erro} - ${data.mensagem}` : data,
+          data?.ok === false && data.detalhe ? `\nDetalhe: ${data.detalhe}` : '',
+        );
 
-      setCodigo(
-        typeof data === 'string' ? data : String(data),
-      );
+        if (data?.ok === false && data.erro === 'CLIENTE_BLOQUEADO') {
+          // Mantém o comportamento anterior: mostra o aviso no quadro do código
+          setCodigo(data.mensagem);
+          setCodigook(true);
+          return;
+        }
+
+        mostrarErro(
+          data?.ok === false
+            ? data.mensagem
+            : `Erro inesperado (HTTP ${res.status}).`,
+        );
+        return;
+      }
+
+      setCodigo(data.codigo);
       setCodigook(true);
     } catch (err) {
-      console.error('Erro ao buscar código:', err);
-      setIsModalOpen(true);
+      // fetch só lança em falha de rede (sem internet, servidor fora do ar, CORS...)
+      console.error('Falha de rede ao buscar código:', err);
+      mostrarErro('Não foi possível contactar o servidor. Verifique sua conexão com a internet.');
     } finally {
       setIsloading(false);
     }
@@ -205,66 +236,66 @@ export default function Home() {
               )}
             </button>
 
-           
-{/* Código retornado pela API */}
-{codigook && (
-  <div className="mt-7 w-full max-w-[520px] rounded-2xl border border-green-200 bg-white/95 p-5 shadow-md">
-    <p className="mb-3 text-center text-sm font-semibold text-gray-600 sm:text-base">
-      Código de atualização
-    </p>
 
-    <div className="flex gap-3">
-      <div
-        role="textbox"
-        aria-label={`Código de atualização: ${codigo}`}
-        aria-readonly="true"
-        tabIndex={0}
-        onFocus={(e) => {
-          const selection = window.getSelection();
-          const range = document.createRange();
-          range.selectNodeContents(e.currentTarget);
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        }}
-        className={`${jetBrainsMono.className} flex min-w-0 flex-1 cursor-text items-center justify-center overflow-hidden rounded-xl border border-gray-300 bg-gray-50 px-2 py-3 text-lg font-bold tracking-wide outline-none sm:text-2xl`}
-      >
-        {codigo == 'Cliente não permitido!' ?  <span
-            className={"text-red-400"}>
-              {codigo}          
-            </span> 
-          
-          :
-        
-        codigo.split("").map((caractere, index) => (
-          <span
-            key={index}
-            className={
-              /[A-Za-z]/.test(caractere)
-                ? "text-blue-600"
-                : "text-gray-800"
-            }
-          >
-            {caractere}
-          </span>
-        ))}
-      </div>
+            {/* Código retornado pela API */}
+            {codigook && (
+              <div className="mt-7 w-full max-w-[520px] rounded-2xl border border-green-200 bg-white/95 p-5 shadow-md">
+                <p className="mb-3 text-center text-sm font-semibold text-gray-600 sm:text-base">
+                  Código de atualização
+                </p>
 
-      <button
-        type="button"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(codigo);
-          } catch (error) {
-            console.error("Erro ao copiar o código:", error);
-          }
-        }}
-        className="shrink-0 rounded-xl bg-gray-800 px-4 py-3 font-semibold text-white transition hover:bg-gray-700"
-      >
-        Copiar
-      </button>
-    </div>
-  </div>
-)}
+                <div className="flex gap-3">
+                  <div
+                    role="textbox"
+                    aria-label={`Código de atualização: ${codigo}`}
+                    aria-readonly="true"
+                    tabIndex={0}
+                    onFocus={(e) => {
+                      const selection = window.getSelection();
+                      const range = document.createRange();
+                      range.selectNodeContents(e.currentTarget);
+                      selection?.removeAllRanges();
+                      selection?.addRange(range);
+                    }}
+                    className={`${jetBrainsMono.className} flex min-w-0 flex-1 cursor-text items-center justify-center overflow-hidden rounded-xl border border-gray-300 bg-gray-50 px-2 py-3 text-lg font-bold tracking-wide outline-none sm:text-2xl`}
+                  >
+                    {codigo == 'Cliente não permitido!' ? <span
+                      className={"text-red-400"}>
+                      {codigo}
+                    </span>
+
+                      :
+
+                      codigo.split("").map((caractere, index) => (
+                        <span
+                          key={index}
+                          className={
+                            /[A-Za-z]/.test(caractere)
+                              ? "text-blue-600"
+                              : "text-gray-800"
+                          }
+                        >
+                          {caractere}
+                        </span>
+                      ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(codigo);
+                      } catch (error) {
+                        console.error("Erro ao copiar o código:", error);
+                      }
+                    }}
+                    className="shrink-0 rounded-xl bg-gray-800 px-4 py-3 font-semibold text-white transition hover:bg-gray-700"
+                  >
+                    Copiar
+                  </button>
+                </div>
+              </div>
+            )}
 
 
             {/* Link de instruções */}
@@ -292,7 +323,7 @@ export default function Home() {
       <ConfirmationModal
         onConfirm={handleConfirm}
         isOpen={isModalOpen}
-        message="Estes dados não foram encontrados! Confira a sigla e o CPF/CNPJ!"
+        message={modalMessage}
       />
 
     </div>

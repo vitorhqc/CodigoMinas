@@ -17,83 +17,171 @@ const dboptions : firebird.Options = {
 
 };
 
-export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const sigla = searchParams.get('sigla') ?? '';
-  const cpfcnpj = searchParams.get('cpfcnpj') ?? '';
-  const params: [string, string] = [sigla, cpfcnpj];
-  const dataExp = getFutureBusinessDate();
-  const db = await getConnection();
-  const cliente = await QueryClienteCodigo(db, params);
-  const siglaCliente = cliente[0]['sigla'];
-  if (cliente[0]['diasatraso'] > 25) {
-    return NextResponse.json('Cliente não permitido!');
+// Limite de dias em atraso permitido para gerar o código
+const MAX_DIAS_ATRASO = 25;
+// Tempo máximo para conectar no banco antes de desistir
+const CONNECTION_TIMEOUT_MS = 15000;
+
+/**
+ * Códigos de erro retornados pela API.
+ * O front usa o campo `erro` para decidir qual mensagem mostrar.
+ */
+export type CodigoErro =
+  | 'PARAMETROS_INVALIDOS'
+  | 'CLIENTE_NAO_ENCONTRADO'
+  | 'CLIENTE_BLOQUEADO'
+  | 'DADOS_CLIENTE_INVALIDOS'
+  | 'CONFIG_BANCO'
+  | 'CONEXAO_BANCO'
+  | 'CONSULTA_BANCO'
+  | 'ERRO_INTERNO';
+
+export type RespostaCodigo =
+  | { ok: true; codigo: string }
+  | { ok: false; erro: CodigoErro; mensagem: string; detalhe?: string };
+
+class ApiError extends Error {
+  constructor(
+    public status: number,
+    public erro: CodigoErro,
+    mensagem: string,
+    public causa?: unknown,
+  ) {
+    super(mensagem);
   }
-  /*else if (cliente[0]['diasatraso'] == 1 || cliente[0]['diasatraso'] == 2) {
-    const today = new Date();
-    if (!(today.getDay() == 0 || today.getDay() == 1)) {
-      return NextResponse.json('Cliente não permitido!');
+}
+
+function erroResponse(e: ApiError) {
+  // Log completo no servidor (aparece no terminal / logs da hospedagem)
+  console.error(`[api/codigo] ${e.erro} (${e.status}): ${e.message}`, e.causa ?? '');
+
+  const body: RespostaCodigo = { ok: false, erro: e.erro, mensagem: e.message };
+
+  // Em desenvolvimento devolve o detalhe técnico para facilitar o debug.
+  // Em produção não expõe mensagens do banco para o usuário final.
+  if (process.env.NODE_ENV !== 'production' && e.causa) {
+    body.detalhe = e.causa instanceof Error ? e.causa.message : String(e.causa);
+  }
+
+  return NextResponse.json(body, { status: e.status });
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const sigla = (searchParams.get('sigla') ?? '').trim().toUpperCase();
+    const cpfcnpj = (searchParams.get('cpfcnpj') ?? '').replace(/\D/g, '');
+
+    // Valida antes de abrir conexão com o banco
+    if (!sigla || !cpfcnpj) {
+      throw new ApiError(400, 'PARAMETROS_INVALIDOS', 'Sigla e CPF/CNPJ são obrigatórios.');
     }
-  }*/
-  const CodProt = gerarCodProt(siglaCliente, dataExp);
-  return NextResponse.json(CodProt);
+    if (!/^[A-Z]{3}$/.test(sigla)) {
+      throw new ApiError(400, 'PARAMETROS_INVALIDOS', 'A sigla deve conter exatamente 3 letras.');
+    }
+    if (cpfcnpj.length !== 11 && cpfcnpj.length !== 14) {
+      throw new ApiError(400, 'PARAMETROS_INVALIDOS', 'O CPF deve ter 11 dígitos e o CNPJ 14 dígitos.');
+    }
+
+    validarConfiguracao();
+
+    const db = await getConnection();
+    let clientes: ClienteRow[];
+    try {
+      clientes = await QueryClienteCodigo(db, sigla, cpfcnpj);
+    } finally {
+      db.detach(); // Sempre fecha a conexão, mesmo com erro
+    }
+
+    if (clientes.length === 0) {
+      throw new ApiError(404, 'CLIENTE_NAO_ENCONTRADO', 'Cliente não encontrado. Confira a sigla e o CPF/CNPJ.');
+    }
+    if (clientes.length > 1) {
+      console.warn(`[api/codigo] ${clientes.length} clientes encontrados para a sigla ${sigla}; usando o primeiro.`);
+    }
+
+    const cliente = clientes[0];
+    const siglaCliente = String(cliente.sigla ?? '').trim();
+    const diasAtraso = Number(cliente.diasatraso ?? 0);
+
+    if (siglaCliente.length < 3) {
+      throw new ApiError(500, 'DADOS_CLIENTE_INVALIDOS', 'Cadastro do cliente com sigla inválida.', `SIGLA retornada: "${siglaCliente}"`);
+    }
+    if (Number.isNaN(diasAtraso)) {
+      throw new ApiError(500, 'DADOS_CLIENTE_INVALIDOS', 'Cadastro do cliente com dias de atraso inválido.', `DIASATRASO retornado: "${cliente.diasatraso}"`);
+    }
+    if (diasAtraso > MAX_DIAS_ATRASO) {
+      throw new ApiError(403, 'CLIENTE_BLOQUEADO', 'Cliente não permitido!');
+    }
+    /*else if (diasAtraso == 1 || diasAtraso == 2) {
+      const today = new Date();
+      if (!(today.getDay() == 0 || today.getDay() == 1)) {
+        throw new ApiError(403, 'CLIENTE_BLOQUEADO', 'Cliente não permitido!');
+      }
+    }*/
+
+    const dataExp = getFutureBusinessDate();
+    const CodProt = gerarCodProt(siglaCliente, dataExp);
+    const body: RespostaCodigo = { ok: true, codigo: CodProt };
+    return NextResponse.json(body);
+  } catch (err) {
+    if (err instanceof ApiError) return erroResponse(err);
+    return erroResponse(new ApiError(500, 'ERRO_INTERNO', 'Erro inesperado ao gerar o código.', err));
+  }
+}
+
+function validarConfiguracao() {
+  const obrigatorias = ['host', 'fbport', 'databaseKingHost', 'user', 'password'];
+  const faltando = obrigatorias.filter((k) => !process.env[k]);
+  if (faltando.length > 0 || Number.isNaN(dboptions.port)) {
+    throw new ApiError(500, 'CONFIG_BANCO', 'Configuração do banco de dados incompleta no servidor.',
+      `Variáveis ausentes/invalidas: ${faltando.join(', ') || 'fbport'}`);
+  }
 }
 
 function getConnection(): Promise<firebird.Database> {
-    return new Promise((resolve, reject) => {
-      firebird.attach(dboptions, (err, db) => {
-        if (err) return reject(err);
-        resolve(db);
-      });
-    });
-  }
-
-/*function QueryClientes(db: firebird.Database, [sigla = '', cpfcnpj = '']): Promise<any> {
-    return new Promise((resolve, reject) => {
-      let sql = '';
-      let params: string[] = [];
-      if (sigla != '' && cpfcnpj != '') {
-        sigla = `%${sigla}%`;
-        cpfcnpj = `%${cpfcnpj}%`;
-        sql = 'SELECT * FROM CLF_CLIENTES WHERE SIGLA LIKE ? AND (CPF LIKE ? or CNPJ LIKE ?)';
-        params = [sigla, cpfcnpj, cpfcnpj];
-      }
-      else if (sigla != '' && cpfcnpj == '') {
-        sigla = `%${sigla}%`;
-        sql = 'SELECT * FROM CLF_CLIENTES WHERE SIGLA LIKE ?';
-        params = [sigla];
-      }
-      else {
-        return reject('Sigla ou CPF/CNPJ sao necessários!');
-      }
-      db.query(sql, params, (err, result) => {
-        db.detach(); // Always detach
-
-        if (err) return reject(err);
-        resolve(result);
-      });
-    });
-}*/
-
-// eslint-disable-next-line
-function QueryClienteCodigo(db: firebird.Database, [sigla = '', cpfcnpj = '']): Promise<any> {
   return new Promise((resolve, reject) => {
-    let sql = '';
-    let params: string[] = [];
-    if (sigla != '' && cpfcnpj != '') {
-      sigla = `%${sigla}%`;
-      cpfcnpj = `%${cpfcnpj}%`;
-      sql = 'SELECT * FROM CLF_CLIENTES WHERE SIGLA LIKE ? AND (CPF LIKE ? or CNPJ LIKE ?)';
-      params = [sigla, cpfcnpj, cpfcnpj];
-    }
-    else {
-      return reject('Sigla e CPF/CNPJ sao necessários!');
-    }
-    db.query(sql, params, (err, result) => {
-      db.detach(); // Always detach
+    let finalizado = false;
 
-      if (err) return reject(err);
-      resolve(result);
+    const timer = setTimeout(() => {
+      finalizado = true;
+      reject(new ApiError(503, 'CONEXAO_BANCO', 'Tempo esgotado ao conectar no banco de dados.',
+        `Sem resposta de ${dboptions.host}:${dboptions.port} em ${CONNECTION_TIMEOUT_MS}ms`));
+    }, CONNECTION_TIMEOUT_MS);
+
+    firebird.attach(dboptions, (err, db) => {
+      clearTimeout(timer);
+      if (finalizado) {
+        // Conexão chegou depois do timeout: fecha para não vazar
+        if (!err && db) db.detach();
+        return;
+      }
+      finalizado = true;
+      if (err) return reject(new ApiError(503, 'CONEXAO_BANCO', 'Não foi possível conectar ao banco de dados.', err));
+      resolve(db);
+    });
+  });
+}
+
+type ClienteRow = { sigla?: string; diasatraso?: number | null };
+
+// Remove pontuação do CPF/CNPJ gravado no banco para comparar só os dígitos
+const SO_DIGITOS = (coluna: string) =>
+  `REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${coluna}, ''), '.', ''), '-', ''), '/', ''), ' ', '')`;
+
+function QueryClienteCodigo(db: firebird.Database, sigla: string, cpfcnpj: string): Promise<ClienteRow[]> {
+  return new Promise((resolve, reject) => {
+    // Comparação EXATA (antes era LIKE '%...%', que aceitava CPF/CNPJ parcial)
+    const sql = `
+      SELECT TRIM(SIGLA) AS SIGLA, DIASATRASO
+        FROM CLF_CLIENTES
+       WHERE UPPER(TRIM(SIGLA)) = ?
+         AND (${SO_DIGITOS('CPF')} = ? OR ${SO_DIGITOS('CNPJ')} = ?)`;
+    const params = [sigla, cpfcnpj, cpfcnpj];
+
+    db.query(sql, params, (err, result) => {
+      if (err) return reject(new ApiError(500, 'CONSULTA_BANCO', 'Erro ao consultar o cliente no banco de dados.', err));
+      resolve((result ?? []) as ClienteRow[]);
     });
   });
 }
@@ -129,18 +217,6 @@ function gerarCodProt(sigla: string, dataExp: Date): string {
     letras.charAt(msigla.charCodeAt(1) + somatorioData - 1) +
     mse.substring(6, 8) +
     letras.charAt(msigla.charCodeAt(2) + somatorioData - 1);
-
-  //const cse = mse.substring(0, 3) + mse.substring(4, 7) + mse.substring(8, 10);
-
-  //const cseInt = parseInt(cse);
-  //const xcal = Math.floor(cseInt / (77 + soma_extra)).toString().padStart(6, '0');
-
-  //const zcal = parseInt(xcal.substring(0, 2));
-
-  /*const finalKey =
-    (parseInt(xcal.substring(4, 6)) - 1 - vsigla).toString().padStart(2, '0') +
-    (zcal - 2 - vsigla).toString().padStart(2, '0') +
-    (parseInt(xcal.substring(2, 4)) - vsigla).toString().padStart(2, '0');*/
 
   return mse;
 }
