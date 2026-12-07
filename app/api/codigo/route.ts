@@ -171,12 +171,16 @@ const SO_DIGITOS = (coluna: string) =>
 
 function QueryClienteCodigo(db: firebird.Database, sigla: string, cpfcnpj: string): Promise<ClienteRow[]> {
   return new Promise((resolve, reject) => {
-    // Comparação EXATA (antes era LIKE '%...%', que aceitava CPF/CNPJ parcial)
+    // Comparação EXATA (antes era LIKE '%...%', que aceitava CPF/CNPJ parcial).
+    // Os parâmetros têm CAST explícito: sem ele o Firebird assume para o "?" o
+    // tamanho da coluna comparada (ex.: CPF menor que 14), e um CNPJ de 14
+    // dígitos gera "string right truncation" (SQL error -303).
     const sql = `
       SELECT TRIM(SIGLA) AS SIGLA, DIASATRASO
         FROM CLF_CLIENTES
-       WHERE UPPER(TRIM(SIGLA)) = ?
-         AND (${SO_DIGITOS('CPF')} = ? OR ${SO_DIGITOS('CNPJ')} = ?)`;
+       WHERE UPPER(TRIM(SIGLA)) = CAST(? AS VARCHAR(20))
+         AND (${SO_DIGITOS('CPF')} = CAST(? AS VARCHAR(20))
+              OR ${SO_DIGITOS('CNPJ')} = CAST(? AS VARCHAR(20)))`;
     const params = [sigla, cpfcnpj, cpfcnpj];
 
     db.query(sql, params, (err, result) => {
